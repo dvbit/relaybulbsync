@@ -1,0 +1,131 @@
+blueprint:
+  name: "Sync Relay + Smart Bulb"
+  description: >
+    Mantiene sincronizzati un relay e una smart bulb collegata.
+    Il relay resta sempre acceso per mantenere la bulb raggiungibile.
+    Quando l'utente preme l'interruttore fisico (relay → off), il blueprint
+    riaccende il relay e inverte lo stato della bulb (toggle).
+    Un input_boolean funge da memoria dello stato logico della luce.
+    Le automazioni esterne devono operare SOLO sulla bulb, mai sul relay.
+  domain: automation
+  author: "Claude"
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    relay_entity:
+      name: "Relay"
+      description: "Entità relay (switch o light) che controlla l'alimentazione fisica."
+      selector:
+        entity:
+          domain:
+            - switch
+            - light
+    bulb_entity:
+      name: "Smart Bulb"
+      description: "Entità smart bulb collegata al relay."
+      selector:
+        entity:
+          domain: light
+    state_helper:
+      name: "Helper stato"
+      description: >
+        Un input_boolean che memorizza lo stato logico della luce.
+        ON = luce accesa, OFF = luce spenta.
+        Deve essere creato manualmente prima di usare questo blueprint.
+      selector:
+        entity:
+          domain: input_boolean
+    delay_seconds:
+      name: "Ritardo (secondi)"
+      description: >
+        Tempo di attesa dopo la riaccensione del relay prima di comandare
+        la bulb. Necessario perché la bulb deve rialimentarsi.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 30
+          unit_of_measurement: "s"
+          mode: slider
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+variables:
+  relay: !input relay_entity
+  bulb: !input bulb_entity
+  helper: !input state_helper
+  delay_sec: !input delay_seconds
+
+triggers:
+  - trigger: state
+    entity_id: !input relay_entity
+    to: "off"
+    id: "relay_off"
+
+  - trigger: state
+    entity_id: !input bulb_entity
+    to: "on"
+    id: "bulb_on"
+
+  - trigger: state
+    entity_id: !input bulb_entity
+    to: "off"
+    id: "bulb_off"
+
+actions:
+  - choose:
+      # --- RELAY SPENTO (interruttore fisico) ---
+      - conditions:
+          - condition: trigger
+            id: "relay_off"
+        sequence:
+          # Riaccendi il relay
+          - action: homeassistant.turn_on
+            target:
+              entity_id: !input relay_entity
+
+          # Attendi che la bulb si rialimenti
+          - delay:
+              seconds: !input delay_seconds
+
+          # Toggle bulb in base allo stato memorizzato
+          - if:
+              - condition: state
+                entity_id: !input state_helper
+                state: "on"
+            then:
+              # Era accesa → l'utente vuole spegnere
+              - action: light.turn_off
+                target:
+                  entity_id: !input bulb_entity
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: !input state_helper
+            else:
+              # Era spenta → l'utente vuole accendere
+              - action: light.turn_on
+                target:
+                  entity_id: !input bulb_entity
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: !input state_helper
+
+      # --- BULB ACCESA (da automazione esterna o UI) ---
+      - conditions:
+          - condition: trigger
+            id: "bulb_on"
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input state_helper
+
+      # --- BULB SPENTA (da automazione esterna o UI) ---
+      - conditions:
+          - condition: trigger
+            id: "bulb_off"
+        sequence:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input state_helper
